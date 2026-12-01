@@ -35,6 +35,8 @@ import {
   sessionCookieOptions,
   sessionLifetimeMs,
 } from './services/session.js';
+import { MetricsSchema } from './schemas/metrics.js';
+import type { CacheStats } from './cache/coalescing-cache.js';
 
 const RequestIdSchema = z.uuid();
 const PROBLEM_BASE_URI = 'https://bears.example/problems';
@@ -119,6 +121,8 @@ interface AppOptions {
   checkDatabase: () => Promise<void>;
   closeDatabase?: () => Promise<void>;
   appVersion?: string;
+  // In-process caches whose counters GET /metrics reports.
+  caches?: Record<string, { stats: () => CacheStats }>;
   corsOrigins?: string[];
   limits?: ApiLimits;
   logger?: boolean;
@@ -396,6 +400,34 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         status: 'ok' as const,
         version: options.appVersion ?? 'dev',
         uptime: Math.round(process.uptime()),
+      };
+    }
+  );
+
+  typedApp.get(
+    '/metrics',
+    {
+      schema: {
+        tags: ['Health'],
+        summary: 'Get cache counters',
+        description:
+          'Hits, misses and loads of the in-process caches since the process started.',
+        querystring: EmptyQuerySchema,
+        response: {
+          200: MetricsSchema,
+          400: ProblemSchema,
+        },
+      },
+    },
+    async (_request, reply) => {
+      void reply.header('cache-control', 'no-store');
+      return {
+        caches: Object.fromEntries(
+          Object.entries(options.caches ?? {}).map(([name, cache]) => [
+            name,
+            cache.stats(),
+          ])
+        ),
       };
     }
   );

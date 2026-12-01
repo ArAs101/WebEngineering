@@ -8,12 +8,35 @@ import { createDrizzleCommentReportRepository } from './repositories/drizzle-com
 import { createReportComment } from './services/report-comment.js';
 import { createDrizzleUserRepository } from './repositories/drizzle-user-repository.js';
 import { createPostgresSessionStore } from './repositories/postgres-session-store.js';
+import { createCoalescingCache } from './cache/coalescing-cache.js';
+import { listenForBearChanges } from './db/bear-change-listener.js';
+import { createCachedBearRepository } from './repositories/cached-bear-repository.js';
+import type { Bear } from './schemas/bear.js';
 
 const env = readServerEnv();
 const pool = createPool(env.DATABASE_URL);
 const db = createDatabase(pool);
+
+// Cache-aside in front of the Wikipedia fetch and the bear list query
+const wikipediaCatalogue = createCoalescingCache<string[]>({
+  max: 10,
+  ttlMs: 10 * 60_000,
+});
+const bearList = createCoalescingCache<Bear[]>({ max: 500, ttlMs: 60_000 });
+const bearRepository = createCachedBearRepository(
+  createDrizzleBearRepository(db, {
+    catalogue: wikipediaCatalogue,
+    onBearsChanged: () => {
+      bearList.invalidate();
+    },
+  }),
+  bearList
+);
+let stopBearListener: (() => Promise<void>) | undefined;
+
 const app = await buildApp({
-  bears: createDrizzleBearRepository(db),
+  bears: bearRepository,
+  caches: { bearList, wikipediaCatalogue },
   comments: createDrizzleCommentRepository(db),
   users: createDrizzleUserRepository(db),
   session: {
@@ -39,12 +62,29 @@ const app = await buildApp({
     await pool.query('SELECT 1');
   },
   closeDatabase: async () => {
+    await stopBearListener?.();
     await pool.end();
   },
 });
 pool.on('error', (error) => {
   app.log.warn({ err: error }, 'Idle PostgreSQL connection failed');
 });
+
+try {
+  stopBearListener = await listenForBearChanges(
+    env.DATABASE_URL,
+    () => {
+      bearList.invalidate();
+      app.log.info('Bear list cache invalidated by NOTIFY bears_changed');
+    },
+    app.log
+  );
+} catch (error) {
+  app.log.warn(
+    { err: error },
+    'Not listening for bear changes; the 60 s TTL still bounds staleness'
+  );
+}
 
 await app.listen({ port: env.PORT, host: '0.0.0.0' });
 

@@ -584,4 +584,65 @@ curl.exe -i http://127.0.0.1:3000/api/auth/me
 The second request returns `304 Not Modified` without a body, and `/api/auth/me` returns `Cache-Control: private, no-store`. In the browser's network tab, a reload of the bear list within 60 seconds is served from the browser cache. The comment list is revalidated and answered with 304 as long as no comment changes. `npm test -w apps/api` runs `test/http-cache.test.ts`, which checks the 304, a new ETag after a data change and the private policies.
 
 
+### Task 2 in Playground 7 – Server-side cache
+
+Two in-process caches built on `lru-cache` (`apps/api/src/cache/coalescing-cache.ts`). Both use cache-aside with request coalescing: the first miss for a key starts the load, every concurrent miss awaits the same promise, and a failed load caches nothing.
+
+| Cache | In front of | Key | Max entries | TTL | Invalidation |
+| --- | --- | --- | ---: | --- | --- |
+| `wikipediaCatalogue` | Wikipedia fetch in `drizzle-bear-repository.ts` | `wikipedia:list_of_ursids` | 10 | 10 min, 30 s after a failed fetch | TTL |
+| `bearList` | bear list query (`cached-bear-repository.ts`) | `list:q=<trimmed, lowercase term>` | 500 | 60 s ± 10 % | generation counter, bumped by every later Wikipedia refresh and by `NOTIFY bears_changed` |
+
+The generation is part of every key, so one increment makes all entries unreachable, including a load still in flight. `npm run db:seed` runs in its own process and cannot reach the API's memory. After inserting rows it sends `NOTIFY bears_changed`, and the API listens on a dedicated PostgreSQL connection (`apps/api/src/db/bear-change-listener.ts`). If the listener is down, the 60 s TTL still bounds staleness. `GET /metrics` returns hits, misses, loads, coalesced misses, errors, size and generation per cache.
+
+**One upstream call for 50 parallel cold requests.** Restart the API, then run in Windows cmd:
+
+```bat
+npx autocannon -c 50 -a 50 http://127.0.0.1:3000/api/bears
+curl.exe -s http://127.0.0.1:3000/metrics
+```
+
+Output for ``npx autocannon -c 50 -a 50 http://127.0.0.1:3000/api/bears``:
+
+Running 50 requests test @ http://127.0.0.1:3000/api/bears
+50 connections
+
+
+┌─────────┬────────┬────────┬────────┬────────┬────────┬─────────┬────────┐
+│ Stat    │ 2.5%   │ 50%    │ 97.5%  │ 99%    │ Avg    │ Stdev   │ Max    │
+├─────────┼────────┼────────┼────────┼────────┼────────┼─────────┼────────┤
+│ Latency │ 487 ms │ 488 ms │ 489 ms │ 489 ms │ 488 ms │ 0.78 ms │ 489 ms │
+└─────────┴────────┴────────┴────────┴────────┴────────┴─────────┴────────┘
+┌───────────┬────────┬────────┬────────┬────────┬────────┬───────┬────────┐
+│ Stat      │ 1%     │ 2.5%   │ 50%    │ 97.5%  │ Avg    │ Stdev │ Min    │
+├───────────┼────────┼────────┼────────┼────────┼────────┼───────┼────────┤
+│ Req/Sec   │ 50     │ 50     │ 50     │ 50     │ 50     │ 0     │ 50     │
+├───────────┼────────┼────────┼────────┼────────┼────────┼───────┼────────┤
+│ Bytes/Sec │ 143 kB │ 143 kB │ 143 kB │ 143 kB │ 143 kB │ 0 B   │ 143 kB │
+└───────────┴────────┴────────┴────────┴────────┴────────┴───────┴────────┘
+
+Req/Bytes counts sampled once per second.
+#\ of samples: 1
+
+50 requests in 1.02s, 143 kB read
+
+Output for ``curl.exe -s http://127.0.0.1:3000/metrics``:
+
+{"caches":{"bearList":{"hits":0,"misses":50,"loads":1,"coalesced":49,"errors":0,"size":1,"generation":1},"wikipediaCatalogue":{"hits":0,"misses":1,"loads":1,"coalesced":0,"errors":0,"size":1,"generation":1}}}
+
+`wikipediaCatalogue.loads` and `bearList.loads` are both 1. `test/server-cache.test.ts` checks the same with a counting repository, plus failed loads and invalidation. A manual invalidation is possible with `docker compose exec db psql -U bears -d bears -c "NOTIFY bears_changed"`; afterwards `bearList.generation` has increased by one.
+
+**Load test.** `npx autocannon -c 50 -d 20 http://127.0.0.1:3000/api/bears`, same machine and data, warm-up run discarded. Before = the state after Task 1, without the list cache.
+
+| Run | Req/Sec (avg) | Latency p50 | Latency p97.5 | Latency p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Before (no server-side cache) | 2,001.2 | 23 ms | 40 ms | 44 ms |
+| After (bear list cache) | 5,184 | 9 ms | 13 ms | 15 ms |
+
+The list cache increases throughput by about 2.6x and lowers p99 latency from 44 ms to 15 ms, because a hit skips the PostgreSQL round trip and the pool queue.
+
+
+Used Environment: AMD Ryzen 7 5825U with Radeon Graphics, 16 GB DDR4 RAM, Windows 11 Home (25H2). API started with `npm start -w apps/api` after `npm run build -w apps/api`, PostgreSQL 18 in Docker.
+
+
 <p>© 2026 Leon Freudenthaler (Hochschule Campus Wien). All rights reversed.</p>
