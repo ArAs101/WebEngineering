@@ -18,6 +18,7 @@ import type { UserRepository } from '../repositories/user-repository.js';
 import { getSessionUser, requireSessionUser } from '../services/session.js';
 import { canDeleteComment, viewComment } from '../services/comment-policy.js';
 import { EmptyQuerySchema } from '../security.js';
+import { addHttpCaching, CachePolicy } from '../http-cache.js';
 
 interface CommentRoutesOptions {
   users: UserRepository;
@@ -30,10 +31,9 @@ export const commentRoutes: FastifyPluginAsync<CommentRoutesOptions> = async (
   app,
   { bears, comments, reportComment, users }
 ) => {
-  app.addHook('onRequest', (_request, reply, done) => {
-    void reply.header('Cache-Control', 'private, no-store');
-    done();
-  });
+  // GET lists depend on the viewer (canDelete): browser only, always revalidated with the ETag.
+  // POST and DELETE get private, no-store.
+  addHttpCaching(app, CachePolicy.personal);
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
 
   // GET /api/bears/:id/comments

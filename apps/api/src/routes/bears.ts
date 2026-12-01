@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from '@fastify/type-provider-zod';
 import { z } from 'zod';
 import { NotFoundError, ValidationError } from '../errors.js';
+import { addHttpCaching, CachePolicy } from '../http-cache.js';
 import { BearId, BearSchema } from '../schemas/bear.js';
 import type { BearRepository } from '../repositories/bear-repository.js';
 import { ProblemSchema } from '../schemas/problem.js';
@@ -11,6 +12,8 @@ export const bearRoutes: FastifyPluginAsync<{ bears: BearRepository }> = async (
   app,
   { bears }
 ) => {
+  // Same data for every user: shared caches may store it, ETag for 304s
+  addHttpCaching(app, CachePolicy.shared);
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
   // GET /api/bears
   typedApp.get(

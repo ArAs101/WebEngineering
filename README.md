@@ -563,4 +563,25 @@ The test uses in-memory repositories and sessions and therefore does not require
 Run the attack test independently using `npm run test:security -w apps/api`. It is also included in the regular `npm test` command executed by the CI pipeline.
 
 
+### Task 1 in Playground 7 – HTTP caching with ETags
+
+| Endpoint | Cache-Control | Validator |
+| --- | --- | --- |
+| `GET /api/bears`, `GET /api/bears/:id` | `public, max-age=60, stale-while-revalidate=300` and `Vary: Origin` | ETag |
+| `GET /api/bears/:id/comments` | `private, no-cache` | ETag |
+| `GET /api/auth/me`, every `POST` and `DELETE`, every error response | `private, no-store` | – |
+
+`apps/api/src/http-cache.ts` adds an `onSend` hook to the bear and comment route plugins. For a successful `GET` or `HEAD` it sets the read policy and an ETag, the SHA-1 hash (base64url) of the serialized JSON body. A matching `If-None-Match` (weak comparison, lists and `*` allowed) is answered with `304 Not Modified` and an empty body. Because the ETag is derived from the body, every data change produces a new ETag. Writes, errors and responses that set a cookie always get `private, no-store`, so a shared cache never stores anything behind a login. The comment list depends on the viewer (`canDelete`), so it is `private` and revalidated before every reuse.
+
+Check with curl in Windows cmd (API on port 3000):
+
+```bat
+curl.exe -s -o NUL --etag-save bears.etag http://127.0.0.1:3000/api/bears
+curl.exe -i --etag-compare bears.etag http://127.0.0.1:3000/api/bears
+curl.exe -i http://127.0.0.1:3000/api/auth/me
+```
+
+The second request returns `304 Not Modified` without a body, and `/api/auth/me` returns `Cache-Control: private, no-store`. In the browser's network tab, a reload of the bear list within 60 seconds is served from the browser cache. The comment list is revalidated and answered with 304 as long as no comment changes. `npm test -w apps/api` runs `test/http-cache.test.ts`, which checks the 304, a new ETag after a data change and the private policies.
+
+
 <p>© 2026 Leon Freudenthaler (Hochschule Campus Wien). All rights reversed.</p>

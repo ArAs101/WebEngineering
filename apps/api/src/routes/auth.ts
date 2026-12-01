@@ -20,6 +20,7 @@ import {
   sessionCookieOptions,
 } from '../services/session.js';
 import { EmptyQuerySchema } from '../security.js';
+import { CachePolicy } from '../http-cache.js';
 
 export const authRoutes: FastifyPluginAsync<{
   users: UserRepository;
@@ -29,7 +30,7 @@ export const authRoutes: FastifyPluginAsync<{
     type: argon2.argon2id,
   });
   app.addHook('onRequest', (_request, reply, done) => {
-    void reply.header('Cache-Control', 'no-store');
+    void reply.header('Cache-Control', CachePolicy.none);
     done();
   });
   const typedApp = app.withTypeProvider<ZodTypeProvider>();

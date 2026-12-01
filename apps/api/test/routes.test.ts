@@ -441,7 +441,7 @@ test('comment permissions match the session for authors, other users and moderat
       headers: cookie ? { cookie } : {},
     });
     assert.equal(res.statusCode, 200);
-    assert.match(String(res.headers['cache-control']), /no-store/);
+    assert.equal(res.headers['cache-control'], 'private, no-cache');
     const items = CommentViewSchema.array().parse(res.json().items);
     assert.equal(items.find((row) => row.id === first)?.canDelete, ownsNew);
     assert.equal(
